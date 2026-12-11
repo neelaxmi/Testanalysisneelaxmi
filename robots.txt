@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /dashboard.html
 
-Sitemap: https://neetranker.example.com/sitemap.xml
+Sitemap: https://testanalysis.neelaxmi.site/sitemap.xml
