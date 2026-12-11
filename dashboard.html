@@ -675,7 +675,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
     <script type="module">
        // --- Firebase Module Imports ---
-       import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+       import { initializeApp, getApp, getApps } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
        import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, onAuthStateChanged, signOut, signInAnonymously, signInWithCustomToken, signInWithPopup, GoogleAuthProvider, OAuthProvider, updateProfile } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
        import { getFirestore, doc, addDoc, deleteDoc, onSnapshot, collection, query, serverTimestamp, setLogLevel, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
@@ -693,8 +693,9 @@ const firebaseLogic = (() => {
   
 
            const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
-           let db, auth, userId = null;
+           let app = null, db, auth, userId = null;
            let isAuthReady = false;
+           let initializationPromise = null;
            let unsubscribeTests = null;
            let onAuthStateChangeCallback = (user) => {};
            let onDataErrorCallback = (error) => {};
@@ -710,28 +711,36 @@ const firebaseLogic = (() => {
 
            // --- Initialization ---
            async function initialize() {
-               try {
-                   setLogLevel('debug');
-                   const app = initializeApp(firebaseConfig);
-                   db = getFirestore(app);
-                   auth = getAuth(app);
-                   onAuthStateChanged(auth, (user) => {
-                       isAuthReady = true;
-                       if (user) {
-                           userId = user.uid;
-                       } else {
-                           userId = null;
+               if (initializationPromise) return initializationPromise;
+
+               initializationPromise = (async () => {
+                   try {
+                       setLogLevel('error');
+                       // Reuse the existing Firebase app if initialization is called again.
+                       app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+                       db = getFirestore(app);
+                       auth = getAuth(app);
+
+                       onAuthStateChanged(auth, (user) => {
+                           isAuthReady = true;
+                           userId = user ? user.uid : null;
+                           onAuthStateChangeCallback(user);
+                       });
+
+                       if (initialAuthToken) {
+                           console.log('Attempting sign-in with custom token...');
+                           await signInWithCustomToken(auth, initialAuthToken);
                        }
-                       onAuthStateChangeCallback(user);
-                   });
-                   if (initialAuthToken) {
-                       console.log('Attempting sign-in with custom token...');
-                       await signInWithCustomToken(auth, initialAuthToken);
+                       return true;
+                   } catch (error) {
+                       initializationPromise = null;
+                       console.error("Firebase initialization failed:", error);
+                       onDataErrorCallback(error);
+                       throw error;
                    }
-               } catch (error) {
-                   console.error("Firebase initialization failed:", error);
-                   onDataErrorCallback(error);
-               }
+               })();
+
+               return initializationPromise;
            }
 
            // --- Data CRUD Operations ---
@@ -1598,11 +1607,15 @@ const firebaseLogic = (() => {
                           const name = authNameInput.value.trim();
                           const cred = await createUserWithEmailAndPassword(auth, document.getElementById('auth-email').value, document.getElementById('auth-password').value);
                           if (name) {
-                              await firebase.setDisplayName(cred.user, name);
-                              // Reflect the name immediately; the auth-state listener may
-                              // have already rendered the pill before the name was set.
-                              const statusEl = document.getElementById('auth-status');
-                              if (statusEl) statusEl.innerHTML = `<i class="fas fa-user-circle mr-2"></i> ${name}`;
+                              // Account creation already succeeded; a profile update failure
+                              // must not make the user think the account was not created.
+                              try {
+                                  await firebase.setDisplayName(cred.user, name);
+                                  const statusEl = document.getElementById('auth-status');
+                                  if (statusEl) statusEl.innerHTML = `<i class="fas fa-user-circle mr-2"></i> ${name}`;
+                              } catch (profileError) {
+                                  console.warn("Account created, but display name could not be saved:", profileError);
+                              }
                           }
                       }
                   } 
@@ -1646,19 +1659,16 @@ catch (err) {
                   }
               };
 
-              document.getElementById('google-signin-btn').addEventListener('click', (e) => handleSocialSignIn('google', e.currentTarget));
-              document.getElementById('microsoft-signin-btn').addEventListener('click', (e) => handleSocialSignIn('microsoft', e.currentTarget));
-              document.getElementById('yahoo-signin-btn').addEventListener('click', (e) => handleSocialSignIn('yahoo', e.currentTarget));
-              document.getElementById('apple-signin-btn').addEventListener('click', (e) => handleSocialSignIn('apple', e.currentTarget));
-
-              // Telegram doesn't speak Firebase's OAuth dialect — its Login Widget
-              // needs a bot (via @BotFather) plus a small backend to verify the
-              // signed payload and mint a Firebase custom token. That backend piece
-              // isn't wired up yet, so we surface a clear message instead of a
-              // silent failure. Ask to have it built once you have a bot ready.
-              document.getElementById('telegram-signin-btn').addEventListener('click', () => {
-                  authMessage.textContent = 'Telegram sign-in needs one more setup step (a bot + a small backend) before it can log people in. Ask to have that wired up.';
-              });
+              // Bind only buttons that actually exist in this page. Missing optional
+              // provider buttons must never stop email authentication from initializing.
+              const bindSocialButton = (buttonId, providerName) => {
+                  const button = document.getElementById(buttonId);
+                  if (button) {
+                      button.addEventListener('click', (e) => handleSocialSignIn(providerName, e.currentTarget));
+                  }
+              };
+              bindSocialButton('google-signin-btn', 'google');
+              bindSocialButton('yahoo-signin-btn', 'yahoo');
 
               // Table Action Listeners (Delegation)
               document.getElementById('analysis-table-body').addEventListener('click', (e) => {
@@ -1710,7 +1720,6 @@ firebase.setOnAuthStateChange((user) => {
     }
 });
 
-              firebase.initialize();
           }
 
           return { main };
